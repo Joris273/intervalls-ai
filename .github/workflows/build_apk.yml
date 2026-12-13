@@ -1,0 +1,98 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'android_app/**'
+      # Alle gemeinsamen Module aus dem Projekt-Root: Sie landen ueber
+      # prepare_bundle.py im Bundle, eine Aenderung gehoert also in die APK.
+      - 'intervals_analysis.py'
+      - 'intervals_api.py'
+      - 'app_paths.py'
+      - 'app_log.py'
+      - 'export_support.py'
+      - 'secure_store.py'
+      - 'training_plan.py'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Abhängigkeiten installieren
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r android_app/requirements.txt pytest
+
+      - name: Tests ausführen
+        run: python -m pytest test_intervals_analysis.py test_training_plan.py test_parity.py android_app/test_mobile_app.py android_app/test_audit_robustness.py -q
+
+  # Nur auf Knopfdruck: Der CI-Build ist debug-signiert und nicht zum Installieren
+  # gedacht. Die APK für Freunde liegt signiert unter „Releases“.
+  build:
+    if: github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.8'
+          channel: 'stable'
+
+      - name: Flet CLI installieren
+        run: |
+          python -m pip install --upgrade pip
+          pip install "flet[all]==0.86.5"
+
+      # Ohne diesen Schritt fehlen im Bundle die gemeinsamen Module aus dem
+      # Projekt-Root und die gebaute APK stürzt beim Start mit einem ImportError ab.
+      # Welche Module das sind, ermittelt prepare_bundle.py automatisch aus den
+      # Importen.
+      #
+      # --print-path liefert das tatsächlich verwendete Verzeichnis: Ist das
+      # Standard-Staging blockiert, weicht der Build auf "stage2" aus. Der Pfad wird
+      # deshalb übernommen statt angenommen.
+      - name: Python-Payload zusammenstellen
+        id: stage
+        working-directory: android_app
+        run: |
+          STAGE=$(python prepare_bundle.py --print-path)
+          echo "Staging: $STAGE"
+          echo "dir=$STAGE" >> "$GITHUB_OUTPUT"
+
+      # --arch arm64-v8a: Wie im lokalen Release-Build. Ohne diese Angabe packt Flet
+      # drei native Laufzeiten in eine Datei (gemessen 146 MB von 157 MB), von denen
+      # zwei niemand braucht: armeabi-v7a nur echte 32-Bit-Geräte, x86_64 nur
+      # Emulatoren. Die Angabe steht auch hier, damit CI-Artefakt und ausgeliefertes
+      # Paket dasselbe enthalten.
+      - name: APK bauen
+        working-directory: ${{ steps.stage.outputs.dir }}
+        run: flet build apk --yes --exclude build --arch arm64-v8a --project "IntervalsAI" --org "com.intervals.ai"
+
+      # Der CI-Build ist unsigniert bzw. debug-signiert und ausschließlich zum Testen
+      # gedacht. Verteilbare Builds entstehen lokal über build_and_sign.py mit dem
+      # Release-Keystore, der bewusst nicht im Repository liegt.
+      - name: APK als Artefakt hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: intervals-ai-android-apk-unsigned
+          path: ${{ steps.stage.outputs.dir }}/build/**/*.apk
+          if-no-files-found: error

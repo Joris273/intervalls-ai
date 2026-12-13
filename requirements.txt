@@ -1,0 +1,9 @@
+# Abhängigkeiten der Desktop-Version (intervalls_history_ai.py)
+# Die Android-Version hat ein eigenes, schlankeres Set: android_app/requirements.txt
+customtkinter>=5.2.0
+requests>=2.31.0
+cryptography>=41.0.0
+
+# Nur für den Release-Build der Desktop-Version:
+#   pip install pyinstaller
+#   pyinstaller IntervalsAI_DataFetcher.spec

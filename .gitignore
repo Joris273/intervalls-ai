@@ -1,0 +1,45 @@
+# --- Build-Artefakte ---
+build/
+dist/
+*.spec.bak
+android_app/build/
+android_app/.flet/
+
+# Fertige Artefakte (EXE + APK). Reproduzierbar und mehrere hundert MB gross —
+# sie gehören nicht in die Versionsverwaltung, aber an einen festen Ort, an dem
+# sie ein Aufräumen der Build-Verzeichnisse überleben.
+release/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# --- Geheimnisse: NIEMALS einchecken ---
+# Die App liest client_secrets.json zur Laufzeit aus dem App-Datenverzeichnis
+# (siehe app_paths.app_data_dir()), nicht aus dem Repo.
+client_secrets.json
+client_secret*.json
+oauth_client.json
+oauth_builtin.py
+*.keystore
+*.jks
+*.lineage
+
+# --- Lokale Nutzerdaten & Exporte ---
+intervals_config_secure.bin
+intervals_config.json
+mobile_settings.json
+intervals_history_cache.json
+gemini_training_history.md
+gemini_quick_export.md
+gemini_quick_export.json
+gemini_training_data.json
+exports/
+*.tmp
+
+# Lokales Arbeitsgedaechtnis, nicht oeffentlich
+docs/state.md

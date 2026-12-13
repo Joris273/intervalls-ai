@@ -1,0 +1,43 @@
+[project]
+name = "intervalsai"
+version = "1.5.1"
+description = "Intervals.icu AI-Exporter für Google NotebookLM"
+requires-python = ">=3.12"
+dependencies = [
+    # Exakt gepinnt: Die installierten Apps laufen mit 0.86.5. Ein Sprung auf eine
+    # neue Flet-Hauptversion gehört in einen eigenen, auf dem Gerät geprüften Schritt.
+    "flet==0.86.5",
+    "requests>=2.31.0",
+    "cryptography>=41.0.0",
+]
+
+[tool.flet]
+org = "com.intervals.ai"
+product = "IntervalsAI"
+company = "IntervalsAI"
+# Android-versionCode. Bei jeder ausgelieferten APK erhöhen (v1.2 = 1, v1.3 = 2, v1.4 = 3,
+# v1.4.1 = 4, v1.5.0 = 5, v1.5.1 = 6).
+build_number = 6
+
+[tool.flet.app]
+path = "."
+
+# INTERNET ist die einzige Berechtigung, die die App selbst anfordert. Der lokale
+# OAuth-Loopback-Server bindet an 127.0.0.1, und das Speichern von Exporten läuft
+# über den System-Dialog (SAF) — beides ohne zusätzliche Rechte.
+#
+# Im fertigen Manifest stehen darüber hinaus ACCESS_NETWORK_STATE (fügt Flutter
+# hinzu) und eine app-eigene Berechtigung für einen internen AndroidX-Empfänger.
+# Beides kommt aus dem Build, nicht von hier.
+#
+# Flet erwartet hier eine Zuordnung Berechtigung -> bool, keine Liste
+# (flet_cli/commands/build_base.py: merge_dict über tool.flet.android.permission).
+[tool.flet.android.permission]
+"android.permission.INTERNET" = true
+
+# Flet 0.86.5 pinnt im Template `jni = 1.0.0`, während neuere Releases von
+# `shared_preferences_android` (>= 2.5.0) und `jni_flutter` (>= 1.0.4) `package:jni ^1.1.0`
+# voraussetzen. Diese Overrides stellen Kompatibilität mit `jni = 1.0.0` sicher.
+[tool.flet.flutter.pubspec.dependency_overrides]
+shared_preferences_android = "2.4.28"
+jni_flutter = "1.0.3"

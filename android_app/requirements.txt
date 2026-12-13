@@ -1,0 +1,4 @@
+# Requirements für die Intervals.icu AI-Exporter Android App (Flet)
+flet>=0.86.0
+requests>=2.31.0
+cryptography>=41.0.0
