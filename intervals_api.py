@@ -577,6 +577,22 @@ class IntervalsApiService:
             raise
         return analysis.power_curve_from_response(pc)
 
+    def fetch_hrv_summary(self, session: requests.Session, act_id: str, activity: dict,
+                          log_cb=None) -> dict:
+        """DFA α1 und Atemfrequenz einer Einheit (ein Zusatzabruf, nur wenn `stream_types`
+        sie ausweist). Zusatzwerte: Fehler führen zu `{}`, die Einheit bleibt vollständig."""
+        if not analysis.wants_hrv_streams(activity):
+            return {}
+        try:
+            streams = self.fetch_with_retry(session, f"{API_BASE}/activity/{act_id}/streams",
+                                            params={"types": analysis.HRV_STREAM_REQUEST},
+                                            log_cb=log_cb)
+        except Exception as ex:
+            if log_cb and not is_permanent_absence(ex):
+                log_cb(f"HRV-Streams für {act_id} nicht abrufbar: {friendly_error(ex)}")
+            return {}
+        return analysis.summarize_hrv_streams(streams)
+
     def process_single_activity(self, session: requests.Session, act: dict, wellness_map: dict,
                                 do_deep, context: dict = None, profile: dict = None, log_cb=None) -> dict:
         """Verarbeitet eine einzelne Aktivität inkl. Details, Intervallen und Tiefen-Analyse."""
@@ -624,10 +640,13 @@ class IntervalsApiService:
         if context and (context.get("tags") or context.get("note", "").strip()):
             ctx = {"tags": context.get("tags", []), "note": context.get("note", "").strip()}
 
+        hrv_summary = self.fetch_hrv_summary(session, act_id, {**act, **(details or {})},
+                                             log_cb=log_cb)
         result = analysis.extract_metrics(act, details, raw_intervals,
                                           wellness_for_date=wellness_for_date,
                                           deep_analysis=deep_analysis,
-                                          context_factors=ctx)
+                                          context_factors=ctx,
+                                          hrv_summary=hrv_summary)
         if deep_missing:
             result[analysis.DEEP_MISSING_FLAG] = True
         elif do_deep:

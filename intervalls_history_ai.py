@@ -922,6 +922,20 @@ class IntervalsFetcherApp(ctk.CTk):
         except Exception:
             return {}
 
+    def _fetch_hrv_summary(self, fetcher, act_id, activity: dict) -> dict:
+        """DFA α1 und Atemfrequenz (nur wenn `stream_types` sie ausweist) — wie in der App."""
+        if self._current_session is not None:
+            return self.api_service.fetch_hrv_summary(
+                self._current_session, act_id, activity, log_cb=self.safe_log)
+        if not analysis.wants_hrv_streams(activity):
+            return {}
+        try:
+            streams = fetcher(f"{API_BASE}/activity/{act_id}/streams",
+                              params={"types": analysis.HRV_STREAM_REQUEST})
+        except Exception:
+            return {}
+        return analysis.summarize_hrv_streams(streams)
+
     # =========================================================
     # --- GETEILTE AKTIVITÄTS-VERARBEITUNG ---
     # =========================================================
@@ -970,10 +984,12 @@ class IntervalsFetcherApp(ctk.CTk):
         if context and (context.get("tags") or context.get("note", "").strip()):
             ctx = {"tags": context.get("tags", []), "note": context.get("note", "").strip()}
 
+        hrv_summary = self._fetch_hrv_summary(fetcher, act_id, {**act, **(details or {})})
         return self.extract_metrics(act, details, raw_intervals,
                                     wellness_for_date=wellness_for_date,
                                     deep_analysis=deep_analysis,
-                                    context_factors=ctx)
+                                    context_factors=ctx,
+                                    hrv_summary=hrv_summary)
 
     # =========================================================
     # --- QUICK EXPORT LOGIK (TAB 1) ---
@@ -1616,11 +1632,12 @@ class IntervalsFetcherApp(ctk.CTk):
 
     def extract_metrics(self, basic: dict, details: dict, raw_intervals: list,
                         wellness_for_date: dict = None, deep_analysis: dict = None,
-                        context_factors: dict = None) -> dict:
+                        context_factors: dict = None, hrv_summary: dict = None) -> dict:
         return analysis.extract_metrics(basic, details, raw_intervals,
                                         wellness_for_date=wellness_for_date,
                                         deep_analysis=deep_analysis,
-                                        context_factors=context_factors)
+                                        context_factors=context_factors,
+                                        hrv_summary=hrv_summary)
 
 if __name__ == "__main__":
     app = IntervalsFetcherApp()

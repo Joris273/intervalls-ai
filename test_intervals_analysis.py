@@ -2177,3 +2177,79 @@ def test_phase_ef_column_only_from_20_minutes():
     assert "EF-Änderung ggü. Phase 1" in md_for(600)
     assert "+6.7%" not in md_for(600)
     assert "+6.7%" in md_for(3600)
+
+
+# --------------------------------------------------------------------------
+# HRV-Streams: DFA α1 und Atemfrequenz
+# --------------------------------------------------------------------------
+def _hrv_streams(n=600):
+    """α1 fällt linear mit HF und Leistung: 0,75 bei 150 bpm / 250 W (Sekunde 500)."""
+    alpha = [1.25 - i / 1000 for i in range(n)] + [None, 3.0, True]
+    hr = [100 + i / 10 for i in range(n)] + [150, 150, 150]
+    watts = [100 + i * 0.3 for i in range(n)] + [250, 250, 250]
+    resp = [None] * 10 + [20.0, 22.0, 30.0, 100.0]
+    return [{"type": "dfa_a1", "data": alpha}, {"type": "heartrate", "data": hr},
+            {"type": "watts", "data": watts}, {"type": "respiration", "data": resp}]
+
+
+def test_summarize_hrv_streams_dfa_respiration_and_hrvt1():
+    s = a.summarize_hrv_streams(_hrv_streams())
+    assert s["dfa_a1_valid_sec"] == 600           # None, 3,0 und bool fallen heraus
+    assert s["dfa_a1_avg"] == 0.95
+    assert s["dfa_a1_above_hrvt1_sec"] == 500
+    assert s["dfa_a1_below_hrvt2_sec"] == 0
+    assert s["hrvt1_hr"] == 150
+    assert s["hrvt1_power"] == 250
+    assert s["respiration_avg"] == 24.0           # 100 /min ist unplausibel
+    assert s["respiration_max"] == 30.0
+
+
+def test_summarize_hrv_streams_without_threshold_crossing_or_data():
+    above = [{"type": "dfa_a1", "data": [1.0 + i / 10000 for i in range(400)]},
+             {"type": "heartrate", "data": [120 + i / 10 for i in range(400)]}]
+    s = a.summarize_hrv_streams(above)
+    assert s["dfa_a1_above_hrvt1_sec"] == 400
+    assert "hrvt1_hr" not in s                    # keine Extrapolation über die Schwelle
+    assert a.summarize_hrv_streams([{"type": "dfa_a1", "data": [0.8] * 30}]) == {}
+    assert a.summarize_hrv_streams(None) == {}
+
+
+def test_wants_hrv_streams_reads_stream_types():
+    assert a.wants_hrv_streams({"stream_types": ["time", "watts", "dfa_a1"]})
+    assert a.wants_hrv_streams({"stream_types": ["respiration"]})
+    assert not a.wants_hrv_streams({"stream_types": ["time", "watts", "heartrate"]})
+    assert not a.wants_hrv_streams({})
+
+
+def test_extract_metrics_takes_interval_dfa_and_hrv_summary():
+    laps = [{"type": "WORK", "moving_time": 300, "average_dfa_a1": 0.823, "average_respiration": 27.46},
+            {"type": "RECOVERY", "moving_time": 120, "average_dfa_a1": None}]
+    res = a.extract_metrics({"id": 1, "type": "VirtualRide"}, {}, laps,
+                            hrv_summary={"dfa_a1_avg": 0.9, "dfa_a1_valid_sec": 400})
+    assert res["intervals"][0]["avg_dfa_a1"] == 0.82
+    assert res["intervals"][0]["avg_respiration"] == 27.5
+    assert "avg_dfa_a1" not in res["intervals"][1]
+    assert res["session_metrics"]["dfa_a1_avg"] == 0.9
+    plain = a.extract_metrics({"id": 1, "type": "VirtualRide"}, {}, laps[1:])
+    assert "dfa_a1_avg" not in plain["session_metrics"]
+
+
+def test_markdown_shows_hrv_rows_and_columns_only_with_data():
+    def act(with_hrv):
+        iv = {"interval_number": 1, "label": "Work", "duration_sec": 300, "avg_power": 250,
+              "is_work_interval": True}
+        sm = {"duration_sec": 3600, "avg_power": 200}
+        if with_hrv:
+            iv.update(avg_dfa_a1=0.82, avg_respiration=27.5)
+            sm.update(dfa_a1_avg=0.91, dfa_a1_valid_sec=3000, dfa_a1_above_hrvt1_sec=2400,
+                      dfa_a1_below_hrvt2_sec=60, hrvt1_hr=142, hrvt1_power=205,
+                      respiration_avg=26.3, respiration_max=41.0)
+        return {"id": 1, "date": "2026-06-01T08:00:00", "sport": "cycling", "name": "x",
+                "session_metrics": sm, "intervals": [iv]}
+    md = a.build_quick_markdown([act(True)], {}, {})
+    assert "| **DFA α1 Ø (Messzeit)** | 0.91 (50min gültig) | **Zeit α1 > 0,75 / < 0,5** | 40min / 1min |" in md
+    assert "| **HRVT1-Schätzung (α1 = 0,75)** | 142 bpm / 205 W | **Atemfrequenz Ø / Max** | 26.3 / 41.0 pro min |" in md
+    assert "| Decoupling | Ø α1 | Ø AF |" in md
+    assert "| - | 0.82 | 27.5 |" in md
+    plain = a.build_quick_markdown([act(False)], {}, {})
+    assert "DFA α1" not in plain and "Ø α1" not in plain and "Atemfrequenz" not in plain

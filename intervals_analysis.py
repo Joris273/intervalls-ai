@@ -831,9 +831,93 @@ def summarize_body_metrics(wellness_map: dict, today=None) -> dict:
     return out
 
 
+# --- HRV-Streams: DFA α1 und Atemfrequenz ---
+# Intervals.icu berechnet beides nicht selbst: DFA α1 kommt aus dem FIT-Entwicklerfeld
+# „Alpha1“ (ErgCockpit, alphaHRV), die Atemfrequenz aus dem Aufzeichnungsgerät. Welche
+# Streams eine Einheit hat, steht in `stream_types` (Liste und Details).
+HRV_STREAM_TYPES = ("dfa_a1", "respiration")
+HRV_STREAM_REQUEST = "dfa_a1,respiration,heartrate,watts"
+DFA_HRVT1 = 0.75   # aerobe Schwelle (HRVT1)
+DFA_HRVT2 = 0.5    # anaerobe Schwelle (HRVT2)
+HRV_MIN_SAMPLES = 60        # mindestens 1 min gültiges α1
+HRVT1_MIN_SAMPLES = 300     # mindestens 5 min Paare für die Schwellen-Schätzung
+
+
+def wants_hrv_streams(activity: dict) -> bool:
+    """True, wenn die Einheit laut `stream_types` DFA α1 oder Atemfrequenz hat."""
+    types = activity.get("stream_types") if isinstance(activity, dict) else None
+    return isinstance(types, list) and any(t in types for t in HRV_STREAM_TYPES)
+
+
+def _hrvt1_estimate(alphas: list, xs: list, lower: float):
+    """x-Wert (HF oder Watt), bei dem die Regressionsgerade α1 = a + b·x die 0,75 schneidet.
+
+    Nur Sekunden mit gültigem α1 und x > `lower`. None, wenn zu wenige Paare, α1 die
+    Schwelle nicht überstreicht, die Gerade nicht fällt oder der Schnitt ausserhalb der
+    gemessenen x-Werte läge (keine Extrapolation)."""
+    pts = [(float(x), a) for a, x in zip(alphas, xs) if a is not None and _is_num(x) and x > lower]
+    if len(pts) < HRVT1_MIN_SAMPLES:
+        return None
+    ys = [a for _, a in pts]
+    if not (min(ys) < DFA_HRVT1 < max(ys)):
+        return None
+    n = len(pts)
+    mean_x = sum(x for x, _ in pts) / n
+    mean_y = sum(ys) / n
+    sxx = sum((x - mean_x) * (x - mean_x) for x, _ in pts)
+    sxy = sum((x - mean_x) * (a - mean_y) for x, a in pts)
+    if sxx <= 0:
+        return None
+    slope = sxy / sxx
+    if slope >= 0:
+        return None
+    x_at = mean_x + (DFA_HRVT1 - mean_y) / slope
+    if not (min(x for x, _ in pts) <= x_at <= max(x for x, _ in pts)):
+        return None
+    return int(round(x_at))
+
+
+def summarize_hrv_streams(streams) -> dict:
+    """Kennzahlen aus den Streams `dfa_a1` und `respiration` (eine Probe je Sekunde).
+
+    α1: Mittel, gültige Zeit, Zeit über HRVT1 (0,75) und unter HRVT2 (0,5) sowie die
+    HF/Leistung am Schnitt mit 0,75 (lineare Regression). Atemfrequenz: Mittel und Maximum.
+    Leeres Dict, wenn nichts auswertbar ist."""
+    if not isinstance(streams, list):
+        return {}
+    stream_map = {s.get("type"): s.get("data") for s in streams if isinstance(s, dict)}
+    out = {}
+    dfa = stream_map.get("dfa_a1")
+    if isinstance(dfa, list):
+        alphas = [float(v) if _is_num(v) and 0 < v <= 2.0 else None for v in dfa]
+        valid = [a for a in alphas if a is not None]
+        if len(valid) >= HRV_MIN_SAMPLES:
+            out["dfa_a1_avg"] = round(sum(valid) / len(valid), 2)
+            out["dfa_a1_valid_sec"] = len(valid)
+            out["dfa_a1_above_hrvt1_sec"] = sum(1 for a in valid if a > DFA_HRVT1)
+            out["dfa_a1_below_hrvt2_sec"] = sum(1 for a in valid if a < DFA_HRVT2)
+            hr = stream_map.get("heartrate")
+            if isinstance(hr, list):
+                hr_at = _hrvt1_estimate(alphas, hr, 40)
+                if hr_at is not None:
+                    out["hrvt1_hr"] = hr_at
+            watts = stream_map.get("watts")
+            if isinstance(watts, list):
+                w_at = _hrvt1_estimate(alphas, watts, 20)
+                if w_at is not None:
+                    out["hrvt1_power"] = w_at
+    resp = stream_map.get("respiration")
+    if isinstance(resp, list):
+        rates = [float(v) for v in resp if _is_num(v) and 4 <= v <= 80]
+        if len(rates) >= 3:
+            out["respiration_avg"] = round(sum(rates) / len(rates), 1)
+            out["respiration_max"] = round(max(rates), 1)
+    return out
+
+
 def extract_metrics(basic: dict, details: dict, raw_intervals: list,
                     wellness_for_date: dict = None, deep_analysis: dict = None,
-                    context_factors: dict = None) -> dict:
+                    context_factors: dict = None, hrv_summary: dict = None) -> dict:
     data = {**basic, **details}
 
     avg_power = safe_cast(data.get("icu_average_watts"), int)
@@ -922,6 +1006,8 @@ def extract_metrics(basic: dict, details: dict, raw_intervals: list,
         session_metrics["avg_stride_m"] = safe_cast(data.get("average_stride"), float)
         if pace_zones_sec:
             session_metrics["pace_zones_sec"] = pace_zones_sec
+    if hrv_summary:
+        session_metrics.update(hrv_summary)
 
     processed_intervals = []
     for i, lap in enumerate(raw_intervals):
@@ -957,6 +1043,13 @@ def extract_metrics(basic: dict, details: dict, raw_intervals: list,
         if sport == "running":
             interval["avg_pace_sec_per_km"] = speed_to_pace(lap.get("average_speed"))
             interval["gap_pace_sec_per_km"] = speed_to_pace(lap.get("gap"))
+        # Nur vorhanden, wenn die Aufzeichnung DFA α1 / Atemfrequenz enthält.
+        dfa_iv = safe_cast(lap.get("average_dfa_a1"), float)
+        if dfa_iv is not None and dfa_iv > 0:
+            interval["avg_dfa_a1"] = round(dfa_iv, 2)
+        resp_iv = safe_cast(lap.get("average_respiration"), float)
+        if resp_iv is not None and resp_iv > 0:
+            interval["avg_respiration"] = round(resp_iv, 1)
         processed_intervals.append(interval)
 
     result = {
@@ -2622,6 +2715,29 @@ def build_quick_markdown(activities_list: list, profile: dict, wellness_map: dic
     return "\n".join(md) + "\n"
 
 
+def _md_hrv_rows(sm: dict) -> list:
+    """Tabellenzeilen für DFA α1, HRVT1-Schätzung und Atemfrequenz; leer ohne diese Streams."""
+    rows = []
+    valid = sm.get("dfa_a1_valid_sec")
+    if sm.get("dfa_a1_avg") is not None and valid:
+        dfa_cell = f"{fmt_number(sm.get('dfa_a1_avg'), '.2f')} ({format_duration(valid)} gültig)"
+        zone_cell = (f"{format_duration(sm.get('dfa_a1_above_hrvt1_sec'))} / "
+                     f"{format_duration(sm.get('dfa_a1_below_hrvt2_sec'))}")
+        rows.append(f"| **DFA α1 Ø (Messzeit)** | {dfa_cell} | **Zeit α1 > 0,75 / < 0,5** | {zone_cell} |")
+    parts = []
+    if sm.get("hrvt1_hr") is not None:
+        parts.append(f"{sm['hrvt1_hr']} bpm")
+    if sm.get("hrvt1_power") is not None:
+        parts.append(f"{sm['hrvt1_power']} W")
+    resp = sm.get("respiration_avg")
+    if parts or resp is not None:
+        thr_cell = " / ".join(parts) if parts else "-"
+        resp_cell = (f"{fmt_number(resp, '.1f')} / {fmt_number(sm.get('respiration_max'), '.1f')} pro min"
+                     if resp is not None else "-")
+        rows.append(f"| **HRVT1-Schätzung (α1 = 0,75)** | {thr_cell} | **Atemfrequenz Ø / Max** | {resp_cell} |")
+    return rows
+
+
 def _md_activity_block(act: dict, idx: int, profile: dict, wellness_map: dict = None,
                        history_activities: list = None, reference_days: int = 90,
                        title_style: str = "quick") -> list:
@@ -2750,6 +2866,7 @@ def _md_activity_block(act: dict, idx: int, profile: dict, wellness_map: dict = 
         
     md.append(f"| **Ø Herzfrequenz / Max HF** | {avg_hr} bpm / {max_hr} bpm | **Herzerholung (HRR)** | {hrr_str} |")
     md.append(f"| **Aerobe Entkopplung (Pw:HR)** | {dec_str} | **W'bal Entleerung** | {sm.get('max_wbal_depletion', '-')} J |")
+    md.extend(_md_hrv_rows(sm))
 
     # Bezugswerte am Trainingstag: FTP (drinnen/draussen) und Tagesgewicht.
     act_ftp = activity_ftp(act, profile)
@@ -2876,9 +2993,14 @@ def _md_activity_block(act: dict, idx: int, profile: dict, wellness_map: dict = 
     # E. Intervall- / Runden-Aufschlüsselung (falls vorhanden)
     intervals = act.get("intervals") or []
     if intervals and len(intervals) > 0:
+        # DFA α1 / Atemfrequenz als Zusatzspalten nur, wenn die Aufzeichnung sie enthält.
+        has_dfa = any(iv.get("avg_dfa_a1") is not None for iv in intervals)
+        has_resp = any(iv.get("avg_respiration") is not None for iv in intervals)
+        extra_head = (" Ø α1 |" if has_dfa else "") + (" Ø AF |" if has_resp else "")
+        extra_sep = (" :--- |" if has_dfa else "") + (" :--- |" if has_resp else "")
         md.append(f"### ⚡ Detaillierte Intervall- & Lap-Tabelle ({len(intervals)} Abschnitte)")
-        md.append("| # | Start | Typ / Label | Dauer | Ø Watt / Pace | NP / GAP | %FTP / Schwelle | Ø HF | Max HF | Ø TF | Decoupling |")
-        md.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
+        md.append("| # | Start | Typ / Label | Dauer | Ø Watt / Pace | NP / GAP | %FTP / Schwelle | Ø HF | Max HF | Ø TF | Decoupling |" + extra_head)
+        md.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |" + extra_sep)
         for iv in intervals:
             iv_num = iv.get("interval_number", "-")
             iv_start = format_time_offset(iv.get("start_offset_sec"))
@@ -2905,7 +3027,13 @@ def _md_activity_block(act: dict, idx: int, profile: dict, wellness_map: dict = 
             dec_iv = fmt_number(iv.get("decoupling"), ".1f", "%")
             
             bold = "**" if iv.get("is_work_interval") else ""
-            md.append(f"| {bold}{iv_num}{bold} | {iv_start} | {bold}{lbl}{bold} | {dur_iv} | {bold}{metric1}{bold} | {metric2} | {int_str} | {h_avg} | {h_max} | {cad_iv} | {dec_iv} |")
+            extra = (f" {fmt_number(iv.get('avg_dfa_a1'), '.2f')} |" if has_dfa else "") + \
+                (f" {fmt_number(iv.get('avg_respiration'), '.1f')} |" if has_resp else "")
+            md.append(f"| {bold}{iv_num}{bold} | {iv_start} | {bold}{lbl}{bold} | {dur_iv} | {bold}{metric1}{bold} | {metric2} | {int_str} | {h_avg} | {h_max} | {cad_iv} | {dec_iv} |" + extra)
+        if has_dfa or has_resp:
+            md.append("")
+            md.append("*Ø α1 = DFA α1 (über 0,75 aerob, unter 0,5 oberhalb der zweiten Schwelle); "
+                      "Ø AF = Atemfrequenz in Atemzügen pro Minute.*")
         md.append("")
 
     # F. Tiefenanalyse (Power-Kurve, Belastungsspitzen, Histogramm)
