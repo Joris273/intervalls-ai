@@ -713,6 +713,14 @@ def _is_indoor(act: dict) -> bool:
     return trainer is True or act.get("type") in ("VirtualRide", "VirtualRun")
 
 
+def derived_torque(avg_power, avg_cadence):
+    """Näherung des Ø-Drehmoments aus Ø Leistung und Ø Trittfrequenz: M = P / (2π · n / 60).
+    None ohne gültige, positive Werte."""
+    if not _is_num(avg_power) or not _is_num(avg_cadence) or avg_power <= 0 or avg_cadence <= 0:
+        return None
+    return round(avg_power * 60 / (2 * math.pi * avg_cadence), 1)
+
+
 # Lesbare Umgebung zu den Schlüsseln aus `_md_activity_block` ("Lauf"/"drinnen"/"draussen").
 ENV_LABELS = {"drinnen": "Rolle / Smart-Trainer (drinnen)", "draussen": "Strasse (draussen)", "Lauf": "Lauf"}
 
@@ -1010,13 +1018,6 @@ def extract_metrics(basic: dict, details: dict, raw_intervals: list,
         session_metrics["avg_stride_m"] = safe_cast(data.get("average_stride"), float)
         if pace_zones_sec:
             session_metrics["pace_zones_sec"] = pace_zones_sec
-    elif session_metrics["avg_torque"] is None:
-        # Intervals.icu liefert kein Ø-Drehmoment. Näherung aus Ø Leistung und Ø Trittfrequenz:
-        # M = P / ω mit ω = 2π · n / 60. Als berechnet gekennzeichnet.
-        cad_raw = safe_cast(data.get("average_cadence"), float)
-        if avg_power and cad_raw and cad_raw > 0:
-            session_metrics["avg_torque"] = round(avg_power * 60 / (2 * math.pi * cad_raw), 1)
-            session_metrics["avg_torque_derived"] = True
     if hrv_summary:
         session_metrics.update(hrv_summary)
 
@@ -2869,8 +2870,12 @@ def _md_activity_block(act: dict, idx: int, profile: dict, wellness_map: dict = 
         np_w = sm.get("norm_power") or "-"
         cad = sm.get("avg_cadence") or "-"
         trq = f"{sm.get('avg_torque'):.1f} Nm" if sm.get("avg_torque") else "-"
-        if trq != "-" and sm.get("avg_torque_derived"):
-            trq += " (aus Ø Leistung/TF berechnet)"
+        if trq == "-":
+            # Intervals.icu liefert kein Ø-Drehmoment; beim Schreiben genähert, damit auch
+            # bereits gespeicherte Einheiten es zeigen.
+            est = derived_torque(sm.get("avg_power"), sm.get("avg_cadence"))
+            if est:
+                trq = f"{est:.1f} Nm (aus Ø Leistung/TF berechnet)"
         
         md.append(f"| **Ø Leistung (Avg Power)** | {avg_w} W | **Gewichtete Leistung (NP)** | {np_w} W |")
         md.append(f"| **Intensitätsfaktor (IF)** | {if_str} | **Training Stress Score (TSS)** | {tss} |")

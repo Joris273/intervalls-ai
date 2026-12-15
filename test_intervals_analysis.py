@@ -2256,21 +2256,19 @@ def test_markdown_shows_hrv_rows_and_columns_only_with_data():
 
 
 def test_torque_is_derived_from_power_and_cadence_when_missing():
-    basic = {"id": 1, "type": "VirtualRide"}
-    res = a.extract_metrics(basic, {"icu_average_watts": 200, "average_cadence": 90.0}, [])
-    sm = res["session_metrics"]
-    assert sm["avg_torque"] == 21.2                 # 200 W / (2π · 90/60) = 21,22 Nm
-    assert sm["avg_torque_derived"] is True
-    md = a.build_quick_markdown([{**res, "date": "2026-06-01T08:00:00"}], {}, {})
-    assert "90 rpm / 21.2 Nm (aus Ø Leistung/TF berechnet)" in md
-    given = a.extract_metrics(basic, {"icu_average_watts": 200, "average_cadence": 90.0,
-                                      "average_torque": 23.0}, [])["session_metrics"]
-    assert given["avg_torque"] == 23.0 and "avg_torque_derived" not in given
-    no_cad = a.extract_metrics(basic, {"icu_average_watts": 200}, [])["session_metrics"]
-    assert no_cad["avg_torque"] is None
-    run = a.extract_metrics({"id": 2, "type": "Run"}, {"icu_average_watts": 250,
-                                                       "average_cadence": 85.0}, [])["session_metrics"]
-    assert run["avg_torque"] is None
+    assert a.derived_torque(200, 90) == 21.2          # 200 W / (2π · 90/60) = 21,22 Nm
+    assert a.derived_torque(200, None) is None
+    assert a.derived_torque(0, 90) is None
+    assert a.derived_torque(True, 90) is None
+
+    def md(sm, sport="cycling"):
+        act = {"id": 1, "date": "2026-06-01T08:00:00", "sport": sport, "type": "VirtualRide", "name": "x",
+               "session_metrics": sm}
+        return a.build_quick_markdown([act], {}, {})
+    # Auch eine bereits gespeicherte Einheit (ohne avg_torque) zeigt den Näherungswert.
+    assert "90 rpm / 21.2 Nm (aus Ø Leistung/TF berechnet)" in md({"avg_power": 200, "avg_cadence": 90})
+    assert "90 rpm / 23.0 Nm |" in md({"avg_power": 200, "avg_cadence": 90, "avg_torque": 23.0})
+    assert "- rpm / - |" in md({"avg_power": 200})
 
 
 def test_coasting_row_names_the_real_environment():

@@ -1,7 +1,7 @@
 """Konfiguration und Konstanten für die Intervals.icu AI-Exporter Android-App."""
 
 APP_NAME = "Intervals.icu AI Export"
-VERSION = "1.5.3 Mobile (Flet)"
+VERSION = "1.5.4 Mobile (Flet)"
 
 API_BASE = "https://intervals.icu/api/v1"
 
