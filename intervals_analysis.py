@@ -713,6 +713,10 @@ def _is_indoor(act: dict) -> bool:
     return trainer is True or act.get("type") in ("VirtualRide", "VirtualRun")
 
 
+# Lesbare Umgebung zu den Schlüsseln aus `_md_activity_block` ("Lauf"/"drinnen"/"draussen").
+ENV_LABELS = {"drinnen": "Rolle / Smart-Trainer (drinnen)", "draussen": "Strasse (draussen)", "Lauf": "Lauf"}
+
+
 def activity_ftp(act: dict, profile: dict = None):
     """FTP, die für diese Einheit galt.
 
@@ -1006,6 +1010,13 @@ def extract_metrics(basic: dict, details: dict, raw_intervals: list,
         session_metrics["avg_stride_m"] = safe_cast(data.get("average_stride"), float)
         if pace_zones_sec:
             session_metrics["pace_zones_sec"] = pace_zones_sec
+    elif session_metrics["avg_torque"] is None:
+        # Intervals.icu liefert kein Ø-Drehmoment. Näherung aus Ø Leistung und Ø Trittfrequenz:
+        # M = P / ω mit ω = 2π · n / 60. Als berechnet gekennzeichnet.
+        cad_raw = safe_cast(data.get("average_cadence"), float)
+        if avg_power and cad_raw and cad_raw > 0:
+            session_metrics["avg_torque"] = round(avg_power * 60 / (2 * math.pi * cad_raw), 1)
+            session_metrics["avg_torque_derived"] = True
     if hrv_summary:
         session_metrics.update(hrv_summary)
 
@@ -2858,6 +2869,8 @@ def _md_activity_block(act: dict, idx: int, profile: dict, wellness_map: dict = 
         np_w = sm.get("norm_power") or "-"
         cad = sm.get("avg_cadence") or "-"
         trq = f"{sm.get('avg_torque'):.1f} Nm" if sm.get("avg_torque") else "-"
+        if trq != "-" and sm.get("avg_torque_derived"):
+            trq += " (aus Ø Leistung/TF berechnet)"
         
         md.append(f"| **Ø Leistung (Avg Power)** | {avg_w} W | **Gewichtete Leistung (NP)** | {np_w} W |")
         md.append(f"| **Intensitätsfaktor (IF)** | {if_str} | **Training Stress Score (TSS)** | {tss} |")
@@ -2903,7 +2916,7 @@ def _md_activity_block(act: dict, idx: int, profile: dict, wellness_map: dict = 
     if coasting:
         ped_m = format_duration(coasting.get("pedaling_sec"))
         cst_m = format_duration(coasting.get("coasting_sec"))
-        md.append(f"| **Tretzeit vs. Freilauf (Rollen)** | {ped_m} ({coasting.get('pedaling_pct')}%) / {cst_m} ({coasting.get('coasting_pct')}%) | **Status** | Outdoor-Dynamik erfasst |")
+        md.append(f"| **Tretzeit vs. Freilauf (Rollen)** | {ped_m} ({coasting.get('pedaling_pct')}%) / {cst_m} ({coasting.get('coasting_pct')}%) | **Umgebung** | {ENV_LABELS[env]} |")
 
     md.append("")
 

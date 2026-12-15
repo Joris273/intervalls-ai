@@ -2253,3 +2253,33 @@ def test_markdown_shows_hrv_rows_and_columns_only_with_data():
     assert "| - | 0.82 | 27.5 |" in md
     plain = a.build_quick_markdown([act(False)], {}, {})
     assert "DFA α1" not in plain and "Ø α1" not in plain and "Atemfrequenz" not in plain
+
+
+def test_torque_is_derived_from_power_and_cadence_when_missing():
+    basic = {"id": 1, "type": "VirtualRide"}
+    res = a.extract_metrics(basic, {"icu_average_watts": 200, "average_cadence": 90.0}, [])
+    sm = res["session_metrics"]
+    assert sm["avg_torque"] == 21.2                 # 200 W / (2π · 90/60) = 21,22 Nm
+    assert sm["avg_torque_derived"] is True
+    md = a.build_quick_markdown([{**res, "date": "2026-06-01T08:00:00"}], {}, {})
+    assert "90 rpm / 21.2 Nm (aus Ø Leistung/TF berechnet)" in md
+    given = a.extract_metrics(basic, {"icu_average_watts": 200, "average_cadence": 90.0,
+                                      "average_torque": 23.0}, [])["session_metrics"]
+    assert given["avg_torque"] == 23.0 and "avg_torque_derived" not in given
+    no_cad = a.extract_metrics(basic, {"icu_average_watts": 200}, [])["session_metrics"]
+    assert no_cad["avg_torque"] is None
+    run = a.extract_metrics({"id": 2, "type": "Run"}, {"icu_average_watts": 250,
+                                                       "average_cadence": 85.0}, [])["session_metrics"]
+    assert run["avg_torque"] is None
+
+
+def test_coasting_row_names_the_real_environment():
+    def md(act_type):
+        act = {"id": 1, "date": "2026-06-01T08:00:00", "sport": "cycling", "type": act_type, "name": "x",
+               "session_metrics": {"duration_sec": 3600},
+               "deep_analysis": {"coasting_stats": {"pedaling_sec": 3500, "pedaling_pct": 97.2,
+                                                    "coasting_sec": 100, "coasting_pct": 2.8}}}
+        return a.build_quick_markdown([act], {}, {})
+    assert "| **Umgebung** | Rolle / Smart-Trainer (drinnen) |" in md("VirtualRide")
+    assert "| **Umgebung** | Strasse (draussen) |" in md("Ride")
+    assert "Outdoor-Dynamik" not in md("VirtualRide")
