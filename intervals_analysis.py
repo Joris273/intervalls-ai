@@ -721,6 +721,57 @@ def derived_torque(avg_power, avg_cadence):
     return round(avg_power * 60 / (2 * math.pi * avg_cadence), 1)
 
 
+def work_kj(joules):
+    """Mechanische Arbeit in kJ (kaufmännisch gerundet) aus `icu_joules`; None ohne positiven Wert."""
+    j = safe_cast(joules, float)
+    if j is None or j <= 0:
+        return None
+    return int(j / 1000.0 + 0.5)
+
+
+def _fmt_hr_pair(sm: dict) -> str:
+    """„Ø / Max“ der Herzfrequenz für Übersichtstabellen."""
+    avg_hr, max_hr = sm.get("avg_hr"), sm.get("max_hr")
+    if not avg_hr and not max_hr:
+        return "-"
+    return f"{avg_hr or '-'} / {max_hr or '-'}"
+
+
+def _fmt_cadence_torque(sm: dict, sport) -> str:
+    """Ø Trittfrequenz und Ø-Drehmoment (gemessen, sonst aus Ø Leistung/TF genähert); Lauf: Schrittfrequenz."""
+    if sport == "running":
+        spm = sm.get("avg_cadence_spm")
+        return f"{spm} spm" if spm else "-"
+    cad = sm.get("avg_cadence")
+    if not cad:
+        return "-"
+    trq = sm.get("avg_torque") or derived_torque(sm.get("avg_power"), cad)
+    return f"{cad} rpm / {trq:.1f} Nm" if trq else f"{cad} rpm"
+
+
+def _fmt_work(sm: dict):
+    """Arbeit als Text: gemessen (`work_kj` aus `icu_joules`), sonst genähert aus Ø Leistung × Bewegungszeit
+    (ältere Cache-Einträge ohne `work_kj`) und mit „≈“ gekennzeichnet; None ohne Leistung."""
+    work = sm.get("work_kj")
+    if work:
+        return f"{work} kJ"
+    p, d = sm.get("avg_power"), sm.get("duration_sec")
+    if _is_num(p) and _is_num(d) and p > 0 and d > 0:
+        return f"≈{int(p * d / 1000.0 + 0.5)} kJ"
+    return None
+
+
+def _fmt_work_carbs(sm: dict) -> str:
+    """Arbeit (kJ) und verbrauchte Kohlenhydrate für Übersichtstabellen."""
+    work, carbs = _fmt_work(sm), sm.get("carbs_used_g")
+    parts = []
+    if work:
+        parts.append(work)
+    if carbs:
+        parts.append(f"{carbs} g KH")
+    return " / ".join(parts) if parts else "-"
+
+
 # Lesbare Umgebung zu den Schlüsseln aus `_md_activity_block` ("Lauf"/"drinnen"/"draussen").
 ENV_LABELS = {"drinnen": "Rolle / Smart-Trainer (drinnen)", "draussen": "Strasse (draussen)", "Lauf": "Lauf"}
 
@@ -853,6 +904,11 @@ DFA_HRVT1 = 0.75   # aerobe Schwelle (HRVT1)
 DFA_HRVT2 = 0.5    # anaerobe Schwelle (HRVT2)
 HRV_MIN_SAMPLES = 60        # mindestens 1 min gültiges α1
 HRVT1_MIN_SAMPLES = 300     # mindestens 5 min Paare für die Schwellen-Schätzung
+# Eine Schwelle lässt sich nur aus einer Einheit schätzen, die die Intensität deutlich
+# verändert (Stufen/Rampe): Spanne P10–P90 der x-Werte und ein klarer Abfall von α1.
+HRVT1_MIN_SPAN_HR = 15      # bpm
+HRVT1_MIN_SPAN_W = 40       # W
+HRVT1_MAX_R = -0.5          # Korrelation α1 ~ x mindestens so negativ
 
 
 def wants_hrv_streams(activity: dict) -> bool:
@@ -861,12 +917,14 @@ def wants_hrv_streams(activity: dict) -> bool:
     return isinstance(types, list) and any(t in types for t in HRV_STREAM_TYPES)
 
 
-def _hrvt1_estimate(alphas: list, xs: list, lower: float):
+def _hrvt1_estimate(alphas: list, xs: list, lower: float, min_span: float):
     """x-Wert (HF oder Watt), bei dem die Regressionsgerade α1 = a + b·x die 0,75 schneidet.
 
     Nur Sekunden mit gültigem α1 und x > `lower`. None, wenn zu wenige Paare, α1 die
-    Schwelle nicht überstreicht, die Gerade nicht fällt oder der Schnitt ausserhalb der
-    gemessenen x-Werte läge (keine Extrapolation)."""
+    Schwelle nicht überstreicht, die Intensität zu wenig variiert (P10–P90 < `min_span`,
+    etwa eine gleichmässige Grundlagen- oder Erholungsfahrt), α1 nicht klar mit x fällt
+    (Korrelation > HRVT1_MAX_R) oder der Schnitt ausserhalb der gemessenen x-Werte läge
+    (keine Extrapolation)."""
     pts = [(float(x), a) for a, x in zip(alphas, xs) if a is not None and _is_num(x) and x > lower]
     if len(pts) < HRVT1_MIN_SAMPLES:
         return None
@@ -874,11 +932,17 @@ def _hrvt1_estimate(alphas: list, xs: list, lower: float):
     if not (min(ys) < DFA_HRVT1 < max(ys)):
         return None
     n = len(pts)
+    xs_sorted = sorted(x for x, _ in pts)
+    if xs_sorted[int(0.9 * (n - 1))] - xs_sorted[int(0.1 * (n - 1))] < min_span:
+        return None
     mean_x = sum(x for x, _ in pts) / n
     mean_y = sum(ys) / n
     sxx = sum((x - mean_x) * (x - mean_x) for x, _ in pts)
     sxy = sum((x - mean_x) * (a - mean_y) for x, a in pts)
-    if sxx <= 0:
+    syy = sum((a - mean_y) * (a - mean_y) for a in ys)
+    if sxx <= 0 or syy <= 0:
+        return None
+    if sxy / math.sqrt(sxx * syy) > HRVT1_MAX_R:
         return None
     slope = sxy / sxx
     if slope >= 0:
@@ -910,12 +974,12 @@ def summarize_hrv_streams(streams) -> dict:
             out["dfa_a1_below_hrvt2_sec"] = sum(1 for a in valid if a < DFA_HRVT2)
             hr = stream_map.get("heartrate")
             if isinstance(hr, list):
-                hr_at = _hrvt1_estimate(alphas, hr, 40)
+                hr_at = _hrvt1_estimate(alphas, hr, 40, HRVT1_MIN_SPAN_HR)
                 if hr_at is not None:
                     out["hrvt1_hr"] = hr_at
             watts = stream_map.get("watts")
             if isinstance(watts, list):
-                w_at = _hrvt1_estimate(alphas, watts, 20)
+                w_at = _hrvt1_estimate(alphas, watts, 20, HRVT1_MIN_SPAN_W)
                 if w_at is not None:
                     out["hrvt1_power"] = w_at
     resp = stream_map.get("respiration")
@@ -967,7 +1031,12 @@ def extract_metrics(basic: dict, details: dict, raw_intervals: list,
 
     # Subjektives Feedback & Metadaten
     feel_val = safe_cast(data.get("feel"), int)
-    rpe_val = safe_cast(data.get("perceived_exertion"), float)
+    # RPE (1–10): Intervals.icu führt die selbst eingetragene Belastung in `icu_rpe`
+    # (Eingabe in Intervals.icu oder ErgCockpit); `perceived_exertion` stammt aus
+    # importierten Aktivitäten (z. B. Strava). Die eigene Angabe hat Vorrang.
+    rpe_val = safe_cast(data.get("icu_rpe"), float)
+    if rpe_val is None:
+        rpe_val = safe_cast(data.get("perceived_exertion"), float)
     trainer_val = data.get("trainer") if "trainer" in data else None
     desc_val = str(data.get("description") or data.get("icu_athlete_comments") or "").strip() or None
 
@@ -991,6 +1060,7 @@ def extract_metrics(basic: dict, details: dict, raw_intervals: list,
         "aerobic_decoupling": safe_cast(data.get("decoupling"), float),
         "calories": safe_cast(data.get("calories"), int),
         "carbs_used_g": safe_cast(data.get("carbs_used"), int),
+        "work_kj": work_kj(data.get("icu_joules")),
         "ctl_fitness": safe_cast(data.get("icu_ctl"), float),
         "atl_fatigue": safe_cast(data.get("icu_atl"), float),
         "joules_above_ftp": safe_cast(data.get("icu_joules_above_ftp"), int),
@@ -2557,9 +2627,9 @@ def _md_recent_activities(sorted_activities: list, recent_days: int) -> list:
     if older:
         md.append(f"*{older} ältere Einheiten sind in den Monatsauswertungen oben enthalten.*\n")
 
-    md.append("| Datum | Sport | Einheit / Name | Dauer | Distanz | NP / Pace | Ø HF | TSS | IF "
-              "| EF | Entkopplung | HF-Erh. | Gefühl/RPE |")
-    md.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
+    md.append("| Datum | Sport | Einheit / Name | Dauer | Distanz | NP / Pace | Ø / Max HF | Ø TF / Drehmoment "
+              "| Arbeit / KH | TSS | IF | EF | Entkopplung | HF-Erh. | Gefühl/RPE |")
+    md.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
 
     for act in recent:
         sm = act.get("session_metrics", {})
@@ -2583,7 +2653,8 @@ def _md_recent_activities(sorted_activities: list, recent_days: int) -> list:
 
         md.append(
             f"| {date_str} | {sport_icon} | {name} | {format_duration(sm.get('duration_sec'))} "
-            f"| {f'{dist_m/1000.0:.1f} km' if dist_m else '-'} | {metric} | {sm.get('avg_hr') or '-'} "
+            f"| {f'{dist_m/1000.0:.1f} km' if dist_m else '-'} | {metric} | {_fmt_hr_pair(sm)} "
+            f"| {_fmt_cadence_torque(sm, act.get('sport'))} | {_fmt_work_carbs(sm)} "
             f"| {tss_val if tss_val is not None else '-'} | {f'{raw_if:.2f}' if raw_if is not None else '-'} "
             f"| {f'{ef:.2f}' if ef is not None else '-'} | {f'{dec:.1f}%' if dec is not None else '-'} "
             f"| {sm.get('heart_rate_recovery') or '-'} | {feel_str} |")
@@ -2823,6 +2894,11 @@ def _md_activity_block(act: dict, idx: int, profile: dict, wellness_map: dict = 
     cal = sm.get("calories")
     carbs = sm.get("carbs_used_g")
     cal_str = f"{cal} kcal / {carbs} g Carbs" if (cal and carbs) else (f"{cal} kcal" if cal else "-")
+    # Mechanische Arbeit (kJ) vorneweg: gemessen, sonst aus Ø Leistung × Zeit genähert (≈)
+    work = _fmt_work(sm)
+    energy_label = "Arbeit / Energie / Carbs" if work else "Energie / Carbs"
+    if work:
+        cal_str = f"{work} · {cal_str}" if cal_str != "-" else work
 
     avg_hr = sm.get("avg_hr") or "-"
     max_hr = sm.get("max_hr") or "-"
@@ -2849,7 +2925,7 @@ def _md_activity_block(act: dict, idx: int, profile: dict, wellness_map: dict = 
     md.append("| Metrik | Wert | Metrik | Wert |")
     md.append("| :--- | :--- | :--- | :--- |")
     md.append(f"| **Dauer (in Bewegung)** | {dur_str} | **Distanz** | {dist_str} |")
-    md.append(f"| **Höhenmeter (+ / -)** | {elev_str} | **Energie / Carbs** | {cal_str} |")
+    md.append(f"| **Höhenmeter (+ / -)** | {elev_str} | **{energy_label}** | {cal_str} |")
     
     if sport == "running":
         p_sec = sm.get("avg_pace_sec_per_km")
@@ -3217,8 +3293,9 @@ def _md_multi_activity_summary(activities: list) -> list:
 
     lines = [
         "## 📋 Vergleichende Übersicht der exportierten Einheiten\n",
-        "| Datum | Einheit | Sport | Dauer | Distanz | Ø / NP / Pace | TSS | IF | EF | Drift |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        "| Datum | Einheit | Sport | Dauer | Distanz | Ø / NP / Pace | Ø / Max HF | Ø TF / Drehmoment "
+        "| Arbeit / KH | TSS | IF | EF | Drift |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
     for act in activities:
         d = str(act.get("date", ""))[:10]
@@ -3251,7 +3328,9 @@ def _md_multi_activity_summary(activities: list) -> list:
         dec = sm.get("aerobic_decoupling")
         dec_str = f"{dec:+.1f}%" if dec is not None else "-"
 
-        lines.append(f"| {d} | **{nm}** | {sp} | {dur} | {dist} | {perf} | {tss} | {if_str} | {ef_str} | {dec_str} |")
+        lines.append(f"| {d} | **{nm}** | {sp} | {dur} | {dist} | {perf} | {_fmt_hr_pair(sm)} "
+                     f"| {_fmt_cadence_torque(sm, act.get('sport'))} | {_fmt_work_carbs(sm)} "
+                     f"| {tss} | {if_str} | {ef_str} | {dec_str} |")
 
     lines.append("\n---\n")
     return lines

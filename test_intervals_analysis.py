@@ -655,6 +655,41 @@ def test_detect_efforts_with_cadence_and_intensity():
     assert eff["avg_cadence"] == 95
 
 
+def test_extract_metrics_own_rpe_wins_over_imported():
+    """`icu_rpe` (eigene Eingabe in Intervals.icu oder ErgCockpit) hat Vorrang vor `perceived_exertion`."""
+    basic = {"id": "124", "start_date_local": "2026-12-16T19:19:00", "name": "Z1", "type": "VirtualRide"}
+    base = {"moving_time": 1800, "elapsed_time": 1800, "icu_average_watts": 136}
+    sm = a.extract_metrics(basic, {**base, "icu_rpe": 3, "perceived_exertion": 6.0}, [])["session_metrics"]
+    assert sm["perceived_exertion"] == 3.0
+    sm = a.extract_metrics(basic, {**base, "icu_rpe": None, "perceived_exertion": 6.0}, [])["session_metrics"]
+    assert sm["perceived_exertion"] == 6.0
+    sm = a.extract_metrics(basic, {**base, "icu_rpe": 8}, [])["session_metrics"]
+    assert sm["perceived_exertion"] == 8.0
+    sm = a.extract_metrics(basic, base, [])["session_metrics"]
+    assert sm["perceived_exertion"] is None
+
+
+def test_work_cadence_hr_in_overview_columns():
+    """Arbeit, Ø TF/Drehmoment und Ø/Max HF stehen auch in den Übersichtszeilen (nicht nur im Einheitenblock)."""
+    assert a.work_kj(243996) == 244
+    assert a.work_kj(500) == 1
+    assert a.work_kj(None) is None and a.work_kj(0) is None
+    basic = {"id": "125", "start_date_local": "2026-12-16T19:19:00", "name": "Z1", "type": "VirtualRide"}
+    details = {"moving_time": 1799, "icu_average_watts": 136, "average_cadence": 91.74, "average_heartrate": 101,
+               "max_heartrate": 107, "icu_joules": 243996, "carbs_used": 62, "calories": 265, "trainer": True}
+    sm = a.extract_metrics(basic, details, [])["session_metrics"]
+    assert sm["work_kj"] == 244
+    assert a._fmt_hr_pair(sm) == "101 / 107"
+    assert a._fmt_cadence_torque(sm, "cycling") == "91 rpm / 14.3 Nm"
+    assert a._fmt_work_carbs(sm) == "244 kJ / 62 g KH"
+    # älterer Cache-Eintrag ohne work_kj: Näherung aus Ø Leistung × Zeit, gekennzeichnet
+    old = {k: v for k, v in sm.items() if k != "work_kj"}
+    assert a._fmt_work_carbs(old) == "≈245 kJ / 62 g KH"
+    assert a._fmt_work_carbs({}) == "-"
+    assert a._fmt_hr_pair({}) == "-"
+    assert a._fmt_cadence_torque({"avg_cadence_spm": 172}, "running") == "172 spm"
+
+
 def test_extract_metrics_enriched_fields():
     basic = {"id": "123", "start_date_local": "2026-08-20T10:00:00", "name": "Bergfahrt", "type": "Ride"}
     details = {
@@ -2202,6 +2237,25 @@ def test_summarize_hrv_streams_dfa_respiration_and_hrvt1():
     assert s["hrvt1_power"] == 250
     assert s["respiration_avg"] == 24.0           # 100 /min ist unplausibel
     assert s["respiration_max"] == 30.0
+
+
+def test_hrvt1_needs_intensity_span_and_clear_decline():
+    """Gleichmässige Erholungsfahrt: α1 schwankt um 0,75, HF/Leistung fast konstant → keine Schwelle."""
+    import math as _m
+    n = 900
+    alpha = [0.75 + 0.4 * _m.sin(i * 0.7) for i in range(n)]
+    steady = [{"type": "dfa_a1", "data": alpha},
+              {"type": "heartrate", "data": [100 + i % 7 for i in range(n)]},
+              {"type": "watts", "data": [130 + i % 13 for i in range(n)]}]
+    s = a.summarize_hrv_streams(steady)
+    assert s["dfa_a1_valid_sec"] == n
+    assert "hrvt1_hr" not in s and "hrvt1_power" not in s
+    # breite Spanne, aber α1 hängt nicht von der Intensität ab → ebenfalls keine Schwelle
+    wide = [{"type": "dfa_a1", "data": alpha},
+            {"type": "heartrate", "data": [100 + i / 15 for i in range(n)]},
+            {"type": "watts", "data": [100 + i * 0.2 for i in range(n)]}]
+    s = a.summarize_hrv_streams(wide)
+    assert "hrvt1_hr" not in s and "hrvt1_power" not in s
 
 
 def test_summarize_hrv_streams_without_threshold_crossing_or_data():
