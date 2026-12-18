@@ -2182,11 +2182,68 @@ def test_non_finite_values_render_as_dash():
     assert "-400.6% (unplausibel, Messartefakt)" in md
 
 
-def test_wellness_scale_one_to_four():
-    """W14: Ermüdung 1 heisst gering, nicht „Sehr schlecht“."""
-    assert a.wellness_scale_text("fatigue", 1) == "1/4 (gering)"
-    assert a.wellness_scale_text("soreness", 4) == "4/4 (extrem)"
-    assert a.wellness_scale_text("fatigue", 7) == "7"
+def test_befinden_text_one_to_four():
+    """W14/Befinden: 1–4, 1 = bestens; Wert und Wort mit Halbgeviertstrich."""
+    assert a.befinden_text("fatigue", 1) == "1 – frisch"
+    assert a.befinden_text("soreness", 4) == "4 – stark"
+    assert a.befinden_text("stress", 2.0) == "2 – normal"
+    assert a.befinden_text("mood", 3) == "3 – mäßig"
+    assert a.befinden_text("motivation", 4) == "4 – gering"
+    assert a.befinden_text("injury", 4) == "4 – verletzt"
+    assert "\u2013" in a.befinden_text("fatigue", 2)
+    assert not hasattr(a, "wellness_scale_text") and not hasattr(a, "WELLNESS_SCALES")
+
+
+def test_befinden_text_raw_value_outside_scale():
+    """Alles außerhalb von 1–4 (oder nicht ganzzahlig, bool, nicht endlich) nur als Rohwert."""
+    assert a.befinden_text("fatigue", 7) == "7"
+    assert a.befinden_text("fatigue", 0) == "0"
+    assert a.befinden_text("stress", 22.0) == "22.0"
+    assert a.befinden_text("stress", 2.5) == "2.5"
+    assert a.befinden_text("mood", True) == "True"
+    assert a.befinden_text("mood", float("nan")) == "nan"
+    assert a.befinden_text("unbekannt", 2) == "2"
+
+
+def _befinden_md(wellness):
+    act = {"id": 1, "date": "2026-06-10T08:00:00", "sport": "cycling", "name": "x",
+           "session_metrics": {"duration_sec": 3600}}
+    return a.build_quick_markdown([act], {}, wellness)
+
+
+def test_wellness_context_without_befinden_has_no_columns_and_no_scale():
+    md = _befinden_md({"2026-06-10": {"hrv": 60.0, "resting_hr": 48, "ctl_fitness": 50.0}})
+    assert ("| Datum | Gewicht | Schlaf | HRV | Ruhe-HF | SpO2 | CTL (Fitness) | ATL (Ermüdung) "
+            "| Form (TSB) | Notiz |") in md
+    assert "Befinden = Selbsteinschätzung" not in md
+    assert "| Stress |" not in md and "Befinden / Notiz" not in md
+
+
+def test_wellness_context_shows_only_filled_befinden_columns():
+    wellness = {"2026-06-09": {"hrv": 61.0, "fatigue": 2, "readiness": 70, "comments": "kurz"},
+                "2026-06-10": {"hrv": 60.0, "injury": 1}}
+    md = _befinden_md(wellness)
+    assert ("| Datum | Gewicht | Schlaf | HRV | Ruhe-HF | SpO2 | CTL (Fitness) | ATL (Ermüdung) "
+            "| Form (TSB) | Müdigkeit | Beschwerden | Notiz |") in md
+    assert "|" + " :--- |" * 12 in md
+    assert "| 2026-06-09 | - | - | 61.0 | - | - | - | - | - | 2 – normal | - | Readiness: 70; kurz |" in md
+    assert "| 2026-06-10 | - | - | 60.0 | - | - | - | - | - | - | 1 – keine | - |" in md
+    assert ("Befinden = Selbsteinschätzung 1–4, 1 = bestens: "
+            "Müdigkeit frisch/normal/müde/erschöpft; Beschwerden keine/leicht/deutlich/verletzt") in md
+    assert "Muskelkater" not in md and "Stimmung" not in md
+
+
+def test_wellness_context_raw_befinden_value_outside_scale():
+    md = _befinden_md({"2026-06-10": {"stress": 22.0, "mood": 5}})
+    assert "| Stress | Stimmung | Notiz |" in md
+    assert "| 22.0 | 5 | - |" in md
+
+
+def test_extract_wellness_takes_injury():
+    out = a.extract_wellness({"injury": 3, "motivation": 2})
+    assert out["injury"] == 3 and isinstance(out["injury"], int)
+    assert out["motivation"] == 2
+    assert "injury" not in a.extract_wellness({"injury": None})
 
 
 def test_form_before_uses_previous_day():

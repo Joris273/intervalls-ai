@@ -72,6 +72,12 @@ fehlgeschlagen, wird nachgeholt). Alte Einträge ohne diese Felder bleiben gült
   danach Quick/Historie/Details). `process_full_depth` wird auch von „Historie“ genutzt.
 - Cache-Migration v2 (`export_support.migrate_cache`) einmalig, vorher Kopie `.pre-v2`.
 - Desktop-Zwilling bekommt keine neuen Funktionen (E6); Parität über `test_parity.py`.
+- Befinden (intervals.icu-Wellness `fatigue, soreness, stress, mood, motivation, injury`,
+  Skala 1–4, 1 = bestens; `sleepQuality` gehört nicht dazu): `BEFINDEN_FIELDS`, `befinden_text`
+  („2 – normal“, sonst Rohwert), Tabelle `_md_wellness_context` im Quick-Export. Spalten nur,
+  wenn im Fenster befüllt; Skala einmal unter der Tabelle. Zeichengleich mit dem Kotlin-Port
+  ErgCockpit, dessen Golden-Generatoren dieses Modul ausführen: Exportänderungen nur abgestimmt
+  in beiden Apps und beiden Generatoren.
 
 ## Build und Auslieferung (Android)
 

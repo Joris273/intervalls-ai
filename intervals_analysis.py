@@ -484,6 +484,7 @@ def extract_wellness(rec: dict) -> dict:
     put("fatigue", num(rec.get("fatigue"), int))
     put("mood", num(rec.get("mood"), int))
     put("motivation", num(rec.get("motivation"), int))
+    put("injury", num(rec.get("injury"), int))
 
     ctl = num(rec.get("ctl"), float)
     atl = num(rec.get("atl"), float)
@@ -501,20 +502,25 @@ def extract_wellness(rec: dict) -> dict:
     return out
 
 
-# Subjektive Wellness-Skalen von Intervals.icu: 1–4, Richtung je Feld verschieden.
-# Früher als 1–5 „Sehr schlecht … Sehr gut“ gelesen — Ermüdung 1 (= gering)
-# erschien so als „Sehr schlecht“. Die Skala 1–4 bestätigen die eigenen Daten
-# (sleepQuality nur 1–4); Ermüdung und Muskelkater waren dort nie befüllt.
-WELLNESS_SCALES = {
-    "fatigue": {1: "gering", 2: "mittel", 3: "hoch", 4: "extrem"},
-    "soreness": {1: "gering", 2: "mittel", 3: "hoch", 4: "extrem"},
-}
+# Befinden aus der Readiness-App (intervals.icu-Wellness, 1–4, 1 = bestens), Wörter wie dort.
+# sleepQuality ist der Schlafscore der Uhr und gehört nicht dazu.
+BEFINDEN_FIELDS = (
+    ("fatigue", "Müdigkeit", ("frisch", "normal", "müde", "erschöpft")),
+    ("soreness", "Muskelkater", ("keiner", "leicht", "deutlich", "stark")),
+    ("stress", "Stress", ("kaum", "normal", "hoch", "sehr hoch")),
+    ("mood", "Stimmung", ("sehr gut", "gut", "mäßig", "schlecht")),
+    ("motivation", "Motivation", ("sehr hoch", "hoch", "mittel", "gering")),
+    ("injury", "Beschwerden", ("keine", "leicht", "deutlich", "verletzt")),
+)
 
 
-def wellness_scale_text(field: str, value) -> str:
-    """„2/4 (mittel)“ — Rohwert plus Bedeutung; Unbekanntes nur als Rohwert."""
-    label = WELLNESS_SCALES.get(field, {}).get(value)
-    return f"{value}/4 ({label})" if label else str(value)
+def befinden_text(field: str, value) -> str:
+    """„2 – normal“: Wert und Wort; alles außerhalb von 1–4 nur als Rohwert."""
+    words = next((w for key, _label, w in BEFINDEN_FIELDS if key == field), None)
+    if (words and isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value == int(value) and 1 <= value <= 4):
+        return f"{int(value)} – {words[int(value) - 1]}"
+    return str(value)
 
 
 def fmt_number(value, spec: str = ".1f", suffix: str = "", empty: str = "-") -> str:
@@ -2760,35 +2766,7 @@ def build_quick_markdown(activities_list: list, profile: dict, wellness_map: dic
     # lassen. Als Tabelle erscheinen aber nur die Tage rund um die exportierten
     # Einheiten — 42 Tageszeilen wären hier reine Token-Last.
     if wellness_map:
-        sorted_wellness = _wellness_window(wellness_map, sorted_activities)
-        md.append(f"## 🛌 Erholungs- & Form-Kontext ({len(sorted_wellness)} Tage)")
-        md.append("| Datum | Gewicht | Schlaf | HRV | Ruhe-HF | SpO2 | Stress | CTL (Fitness) | ATL (Ermüdung) | Form (TSB) | Befinden / Notiz |")
-        md.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
-
-        for d, w in sorted_wellness:
-            sl_val = w.get('sleep_hours')
-            score = w.get('sleep_score')
-            if sl_val is not None:
-                sl = f"{sl_val}h (Score {score})" if score is not None else f"{sl_val}h"
-            else:
-                sl = "-"
-            hrv = str(w.get('hrv', '-'))
-            rhr = str(w.get('resting_hr', '-'))
-            spo2 = f"{w.get('spO2')}%" if w.get('spO2') is not None else "-"
-            stress = str(w.get('stress', '-'))
-            ctl = str(w.get('ctl_fitness', '-'))
-            atl = str(w.get('atl_fatigue', '-'))
-            tsb = str(w.get('form_tsb', '-'))
-            
-            note_parts = []
-            if w.get("readiness") is not None: note_parts.append(f"Readiness: {w.get('readiness')}")
-            if w.get("fatigue"): note_parts.append(f"Ermüdung: {wellness_scale_text('fatigue', w.get('fatigue'))}")
-            if w.get("soreness"): note_parts.append(f"Muskelkater: {wellness_scale_text('soreness', w.get('soreness'))}")
-            if w.get("comments"): note_parts.append(str(w.get('comments')))
-            befinden = "; ".join(note_parts) if note_parts else "-"
-            
-            md.append(f"| {d} | {_fmt_day_weight(w)} | {sl} | {hrv} | {rhr} | {spo2} | {stress} | {ctl} | {atl} | {tsb} | {befinden} |")
-        md.append("\n---\n")
+        md.extend(_md_wellness_context(wellness_map, sorted_activities))
 
     # 4. Detaillierte Einheiten-Analysen
     for idx, act in enumerate(sorted_activities, 1):
@@ -3334,6 +3312,47 @@ def _md_multi_activity_summary(activities: list) -> list:
 
     lines.append("\n---\n")
     return lines
+
+
+def _md_wellness_context(wellness_map: dict, sorted_activities: list) -> list:
+    """Tabelle „Erholungs- & Form-Kontext“ für die Tage rund um die exportierten Einheiten.
+
+    Befinden steht nur in Spalten, die im Fenster mindestens einen Wert haben; leere Tage
+    zeigen „-“. Die Skala steht einmal unter der Tabelle, nur wenn Befinden vorkommt.
+    """
+    sorted_wellness = _wellness_window(wellness_map, sorted_activities)
+    fields = [f for f in BEFINDEN_FIELDS if any(w.get(f[0]) is not None for _d, w in sorted_wellness)]
+    head = (["Datum", "Gewicht", "Schlaf", "HRV", "Ruhe-HF", "SpO2", "CTL (Fitness)", "ATL (Ermüdung)",
+             "Form (TSB)"] + [label for _key, label, _words in fields] + ["Notiz"])
+    md = [f"## 🛌 Erholungs- & Form-Kontext ({len(sorted_wellness)} Tage)",
+          "| " + " | ".join(head) + " |",
+          "|" + " :--- |" * len(head)]
+
+    for d, w in sorted_wellness:
+        sl_val = w.get('sleep_hours')
+        score = w.get('sleep_score')
+        if sl_val is not None:
+            sl = f"{sl_val}h (Score {score})" if score is not None else f"{sl_val}h"
+        else:
+            sl = "-"
+        spo2 = f"{w.get('spO2')}%" if w.get('spO2') is not None else "-"
+        cells = [d, _fmt_day_weight(w), sl, str(w.get('hrv', '-')), str(w.get('resting_hr', '-')), spo2,
+                 str(w.get('ctl_fitness', '-')), str(w.get('atl_fatigue', '-')), str(w.get('form_tsb', '-'))]
+        cells += [befinden_text(key, w.get(key)) if w.get(key) is not None else "-" for key, _l, _w in fields]
+        note_parts = []
+        if w.get("readiness") is not None:
+            note_parts.append(f"Readiness: {w.get('readiness')}")
+        if w.get("comments"):
+            note_parts.append(str(w.get('comments')))
+        cells.append("; ".join(note_parts) if note_parts else "-")
+        md.append("| " + " | ".join(cells) + " |")
+
+    if fields:
+        md.append("")
+        md.append("Befinden = Selbsteinschätzung 1–4, 1 = bestens: "
+                  + "; ".join(f"{label} {'/'.join(words)}" for _key, label, words in fields))
+    md.append("\n---\n")
+    return md
 
 
 def _wellness_window(wellness_map: dict, activities: list, days_around: int = 7) -> list:
