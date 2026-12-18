@@ -2239,6 +2239,16 @@ def test_wellness_context_raw_befinden_value_outside_scale():
     assert "| 22.0 | 5 | - |" in md
 
 
+def test_history_stress_mean_one_decimal_on_befinden_scale():
+    """Verlauf: Stress ist die 1–4-Skala → Spalte „Stress Ø (1–4)“ mit einer Nachkommastelle."""
+    wellness = {"2026-06-01": {"stress": 1.0}, "2026-06-02": {"stress": 2.0},
+                "2026-06-03": {"hrv": 60.0}}
+    md = "\n".join(a._md_wellness_summary(wellness))
+    assert "| Schlafscore | Stress Ø (1–4) | CTL |" in md
+    assert "| 1.5 |" in md
+    assert "| Stress Ø |" not in md
+
+
 def test_extract_wellness_takes_injury():
     out = a.extract_wellness({"injury": 3, "motivation": 2})
     assert out["injury"] == 3 and isinstance(out["injury"], int)

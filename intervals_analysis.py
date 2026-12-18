@@ -2675,7 +2675,7 @@ def _md_wellness_summary(wellness_map: dict) -> list:
         return []
 
     md = [f"\n## 🛌 Erholung & Form (Monatsmittel aus {len(wellness_map)} Tagen)\n",
-          "| Monat | Tage | HRV Ø (min–max) | Ruhe-HF Ø | Schlaf Ø | Schlafscore | Stress Ø | CTL | ATL | Form (TSB) |",
+          "| Monat | Tage | HRV Ø (min–max) | Ruhe-HF Ø | Schlaf Ø | Schlafscore | Stress Ø (1–4) | CTL | ATL | Form (TSB) |",
           "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |"]
 
     for month, entry in monthly.items():
@@ -2686,7 +2686,8 @@ def _md_wellness_summary(wellness_map: dict) -> list:
         rhr = f"{entry['resting_hr_mean']:.0f}" if entry.get("resting_hr_mean") is not None else "-"
         sleep = f"{entry['sleep_hours_mean']:.1f} h" if entry.get("sleep_hours_mean") is not None else "-"
         score = f"{entry['sleep_score_mean']:.0f}" if entry.get("sleep_score_mean") is not None else "-"
-        stress = f"{entry['stress_mean']:.0f}" if entry.get("stress_mean") is not None else "-"
+        # Stress ist die Befinden-Skala 1–4 (1 = kaum): ohne Nachkommastelle würden 1,4 und 2,4 zu 1 und 2.
+        stress = f"{entry['stress_mean']:.1f}" if entry.get("stress_mean") is not None else "-"
         ctl = entry.get("ctl_fitness")
         atl = entry.get("atl_fatigue")
         tsb = entry.get("form_tsb")
